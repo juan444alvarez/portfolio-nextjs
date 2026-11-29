@@ -10,6 +10,13 @@
  * thicker foam there, then drains away completely, leaving clean sand. The water
  * flows around the links instead of over them.
  *
+ * The cursor is a small post standing in the water. The water parts around it
+ * and characters slide out of its way, then drift back. Dragged through foam,
+ * it pushes a crescent of heavier foam ahead of it and leaves an open trail
+ * with ridged edges that fills back in over a few seconds. It never changes a
+ * character's colour. A click nudges the characters around it outward. (Mouse
+ * only; off when the visitor prefers reduced motion.)
+ *
  * The links sit in a row of frosted-glass pills, with the sound toggle as a
  * round pill at the end. Sound starts muted; that pill turns it on.
  *
@@ -59,6 +66,19 @@ const RHYTHM = {
 
 const REST = 0.17; // resting waterline, fraction of viewport height
 const OPEN_REACH = 0.97; // furthest the swash may run where nothing is in the way
+
+/* ───────────────────────────── Wake ───────────────────────────── */
+// The cursor as a post standing in the water (see Wake below).
+
+const WAKE = {
+  radius: 20, // CSS px: the post's footprint
+  foamRefill: 4.5, // s: the trail through the foam closes back up
+  heap: 0.35, // how much heavier bulldozed foam's characters get (same ramp, same colour)
+  shoveRelax: 2.2, // s: shoved characters drift back
+  shoveMax: 3, // cells: the furthest a character is shoved
+  pokeShove: 1.2, // cells: how far a click nudges the characters at its rim outward
+  settle: 18, // s without stirring before the water counts as calm and the wake sleeps
+} as const;
 
 /* ─────────────────────────── Helpers ──────────────────────────── */
 
@@ -248,6 +268,383 @@ class SetRhythm {
   }
 }
 
+/* ──────────────────────────── Wake ────────────────────────────── */
+/*
+ * The cursor is a small post standing in the water. Water can't be squeezed,
+ * so whatever the post pushes has to go somewhere. Simulated on a square grid
+ * one column wide and half a row tall, so circles stay round.
+ *
+ *  · Flow: the water parts around the post and closes in behind it (ideal flow
+ *    around a cylinder, the slow limit with no surface waves). It's measured
+ *    relative to the swash, so a still cursor in running water is a rock in a
+ *    stream.
+ *  · Shove: how far that flow has pushed the water near the post, carried along
+ *    by the swash. Glyphs are drawn shifted by it, so characters slide aside
+ *    and drift back.
+ *  · Foam: bulldozed off the post into a crescent of denser foam, which leaves
+ *    an open trail with ridged edges that slowly refills. It rides the swash.
+ *
+ * It only moves characters and thins or thickens them; it never changes what
+ * kind (or colour) they are. Sleeps, costing nothing, once the water has
+ * settled and nothing stirs it.
+ */
+
+class Wake {
+  readonly W: number;
+  readonly H: number;
+  // Per sim cell
+  private wet: Uint8Array;
+  private bgV: Float32Array; // swash current (y, sim units/s)
+  private rho: Float32Array; // foam concentration (1 = undisturbed)
+  private rhoB: Float32Array;
+  private xiX: Float32Array; // shove (sim units)
+  private xiY: Float32Array;
+  private xiXB: Float32Array;
+  private xiYB: Float32Array;
+  // Per glyph cell, read by Surf.shade
+  readonly cellRho: Float32Array;
+  readonly cellXiX: Float32Array; // shove, in columns
+  readonly cellXiY: Float32Array; // shove, in rows
+
+  private readonly R: number; // post radius, sim units
+  private readonly unit: number; // CSS px per sim unit
+
+  // The post follows the pointer with a little lag, so uneven input still moves smoothly.
+  private on = false;
+  private tx = 0;
+  private ty = 0;
+  private qx = 0;
+  private qy = 0;
+  private pqx = 0;
+  private pqy = 0;
+  private relX = 0; // post velocity relative to the water
+  private relY = 0;
+  private pokes: { x: number; y: number }[] = [];
+  private quiet = 0;
+  private asleep = true;
+  private jEnd = 0; // rows below this are sand everywhere, so the passes can stop there
+
+  constructor(readonly cols: number, readonly rows: number, pxPerCol: number) {
+    this.W = cols;
+    this.H = rows * CELL_ASPECT;
+    const n = this.W * this.H;
+    const f = () => new Float32Array(n);
+    this.wet = new Uint8Array(n);
+    this.bgV = f();
+    this.rho = f().fill(1);
+    this.rhoB = f();
+    this.xiX = f();
+    this.xiY = f();
+    this.xiXB = f();
+    this.xiYB = f();
+    const nc = cols * rows;
+    this.cellRho = new Float32Array(nc).fill(1);
+    this.cellXiX = new Float32Array(nc);
+    this.cellXiY = new Float32Array(nc);
+    this.unit = pxPerCol;
+    this.R = WAKE.radius / pxPerCol;
+  }
+
+  /** Pointer position in CSS px, or null when it leaves the page. */
+  setPointer(x: number | null, y = 0) {
+    if (x === null) {
+      this.on = false;
+      return;
+    }
+    this.tx = x / this.unit;
+    this.ty = y / this.unit;
+    if (!this.on) {
+      this.qx = this.pqx = this.tx;
+      this.qy = this.pqy = this.ty;
+    }
+    this.on = true;
+  }
+
+  /** A click at (x, y) CSS px: a fingertip poked into the water. */
+  poke(x: number, y: number) {
+    this.pokes.push({ x: x / this.unit, y: y / this.unit });
+  }
+
+  /** The post in glyph cells (x in columns, y in rows), for cutting its hole. */
+  get post() {
+    return { on: this.on, x: this.qx, y: this.qy / CELL_ASPECT, r: this.R };
+  }
+
+  step(dt: number, E: Float32Array, vE: Float32Array, rs: number) {
+    // The post eases toward the pointer; what matters is its speed through the water.
+    this.pqx = this.qx;
+    this.pqy = this.qy;
+    if (this.on) {
+      const a = 1 - Math.exp(-dt / 0.012);
+      this.qx += (this.tx - this.qx) * a;
+      this.qy += (this.ty - this.qy) * a;
+    }
+    const ux = (this.qx - this.pqx) / dt;
+    const uy = (this.qy - this.pqy) / dt;
+    let flow = 0;
+    let inWater = false;
+    const ix = Math.floor(this.qx);
+    if (this.on && ix >= 0 && ix < this.W && this.qy >= 0 && this.qy < this.H) {
+      const dist = E[ix] * CELL_ASPECT - this.qy;
+      if (dist > 0) {
+        inWater = true;
+        flow = vE[ix] * CELL_ASPECT * Math.exp(-dist / (8 * rs * CELL_ASPECT)); // same current that carries the foam
+      }
+    }
+    this.relX = ux;
+    this.relY = uy - flow;
+    const stirring = inWater && Math.hypot(this.relX, this.relY) * this.unit > 2;
+    if (stirring || this.pokes.length > 0) {
+      this.quiet = 0;
+      this.asleep = false;
+    } else this.quiet += dt;
+    if (this.asleep) return;
+    if (this.quiet > WAKE.settle) {
+      this.sleep();
+      return;
+    }
+
+    this.depth(E, vE, rs);
+
+    if (inWater) {
+      // Follow the post's path in short hops, so a quick flick still clears a continuous trail.
+      const hop = Math.hypot(this.qx - this.pqx, this.qy - this.pqy);
+      const n = Math.max(1, Math.ceil(hop / (0.4 * this.R)));
+      for (let s = 1; s <= n; s++) {
+        const qx = lerp(this.pqx, this.qx, s / n);
+        const qy = lerp(this.pqy, this.qy, s / n);
+        this.flowAround(qx, qy, dt / n);
+        this.plow(qx, qy, this.R);
+      }
+    }
+    for (const p of this.pokes) this.prod(p.x, p.y);
+    this.pokes.length = 0;
+
+    this.advect(dt);
+    this.toCells();
+  }
+
+  private sleep() {
+    this.wet.fill(0);
+    this.rho.fill(1);
+    this.xiX.fill(0);
+    this.xiY.fill(0);
+    this.cellRho.fill(1);
+    this.cellXiX.fill(0);
+    this.cellXiY.fill(0);
+    this.asleep = true;
+    this.quiet = 0;
+  }
+
+  /** Which cells are water, and the swash current in them. */
+  private depth(E: Float32Array, vE: Float32Array, rs: number) {
+    const { W, H, wet, bgV, rho, xiX, xiY } = this;
+    let reach = 0;
+    for (let i = 0; i < W; i++) {
+      const ey = E[i] * CELL_ASPECT;
+      const flow = vE[i] * CELL_ASPECT;
+      if (ey > reach) reach = ey;
+      for (let j = 0; j < H; j++) {
+        const k = j * W + i;
+        const dist = ey - (j + 0.5);
+        if (dist <= 0) {
+          wet[k] = 0;
+          rho[k] = 1;
+          xiX[k] = 0;
+          xiY[k] = 0;
+          continue;
+        }
+        if (!wet[k]) {
+          xiX[k] = 0;
+          xiY[k] = 0;
+        }
+        wet[k] = 1;
+        bgV[k] = flow * Math.exp(-dist / (8 * rs * CELL_ASPECT));
+      }
+    }
+    this.jEnd = Math.min(H, Math.ceil(reach) + 4);
+  }
+
+  /**
+   * Water parting around the post and closing in behind it: ideal flow past a
+   * cylinder moving at U through the water, u = (R/r)²·(2(U·r̂)r̂ − U). It pushes
+   * the water ahead forward, slides it back along the sides, and leaves it
+   * nudged slightly forward once the post has passed.
+   */
+  private flowAround(qx: number, qy: number, ds: number) {
+    const { W, H, wet, xiX, xiY, R, relX, relY } = this;
+    const reach = R * 5;
+    const R2 = R * R;
+    for (let j = Math.max(0, Math.floor(qy - reach)); j <= Math.min(H - 1, Math.ceil(qy + reach)); j++) {
+      for (let i = Math.max(0, Math.floor(qx - reach)); i <= Math.min(W - 1, Math.ceil(qx + reach)); i++) {
+        const k = j * W + i;
+        if (!wet[k]) continue;
+        const dx = i + 0.5 - qx;
+        const dy = j + 0.5 - qy;
+        const r2 = dx * dx + dy * dy;
+        const r = Math.sqrt(r2);
+        if (r < R * 0.8 || r > reach) continue;
+        // inside the post the water just moves with it; that isn't shoving. Fade out at the edge of reach.
+        const m = smooth(R * 0.8, R + 1.5, r) * (1 - smooth(R * 4, reach, r));
+        const f = (R2 / r2) * m * ds;
+        const along = (2 * (relX * dx + relY * dy)) / r2;
+        xiX[k] += f * (along * dx - relX);
+        xiY[k] += f * (along * dy - relY);
+      }
+    }
+  }
+
+  /** A click: the foam is pushed out of a small dent and the characters around it nudged outward. */
+  private prod(qx: number, qy: number) {
+    const { W, H, wet, xiX, xiY, R } = this;
+    const reach = R * 4.5;
+    for (let j = Math.max(0, Math.floor(qy - reach)); j <= Math.min(H - 1, Math.ceil(qy + reach)); j++) {
+      for (let i = Math.max(0, Math.floor(qx - reach)); i <= Math.min(W - 1, Math.ceil(qx + reach)); i++) {
+        const k = j * W + i;
+        if (!wet[k]) continue;
+        const dx = i + 0.5 - qx;
+        const dy = j + 0.5 - qy;
+        const r = Math.hypot(dx, dy);
+        if (r < 1e-3 || r > reach) continue;
+        const push = (WAKE.pokeShove * R) / Math.max(r, R) * (1 - smooth(R * 3, reach, r));
+        xiX[k] += (push * dx) / r;
+        xiY[k] += (push * dy) / r;
+      }
+    }
+    this.plow(qx, qy, R * 0.9);
+  }
+
+  /** Foam can't be inside the post: bulldoze it straight out to the rim (none is lost). */
+  private plow(qx: number, qy: number, R: number) {
+    const { W, H, rho, wet } = this;
+    const reach = R + 1;
+    const sp = Math.hypot(this.relX, this.relY) || 1;
+    for (let j = Math.max(0, Math.floor(qy - reach)); j <= Math.min(H - 1, Math.ceil(qy + reach)); j++) {
+      for (let i = Math.max(0, Math.floor(qx - reach)); i <= Math.min(W - 1, Math.ceil(qx + reach)); i++) {
+        const k = j * W + i;
+        if (!wet[k]) continue;
+        const dx = i + 0.5 - qx;
+        const dy = j + 0.5 - qy;
+        const d = Math.hypot(dx, dy);
+        const take = rho[k] * (1 - smooth(R - 0.6, R + 0.3, d));
+        if (take < 1e-4) continue;
+        rho[k] -= take;
+        const nx = d > 1e-3 ? dx / d : this.relX / sp;
+        const ny = d > 1e-3 ? dy / d : this.relY / sp;
+        this.splat(rho, qx + nx * (R + 0.7) - 0.5, qy + ny * (R + 0.7) - 0.5, take);
+      }
+    }
+  }
+
+  private splat(field: Float32Array, x: number, y: number, amount: number) {
+    const { W, H, wet } = this;
+    const i = Math.floor(x);
+    const j = Math.floor(y);
+    const fx = x - i;
+    const fy = y - j;
+    const put = (ii: number, jj: number, w: number) => {
+      if (ii < 0 || jj < 0 || ii >= W || jj >= H) return;
+      const k = jj * W + ii;
+      if (wet[k]) field[k] += amount * w; // foam pushed up onto the sand just bursts
+    };
+    put(i, j, (1 - fx) * (1 - fy));
+    put(i + 1, j, fx * (1 - fy));
+    put(i, j + 1, (1 - fx) * fy);
+    put(i + 1, j + 1, fx * fy);
+  }
+
+  /** Bilinear sample of a column at row y (the swash only moves things up and down). */
+  private sampleY(field: Float32Array, i: number, y: number) {
+    const { W, H } = this;
+    if (y < 0) y = 0;
+    else if (y > H - 1.001) y = H - 1.001;
+    const j = y | 0;
+    const k = j * W + i;
+    return field[k] + (field[k + W] - field[k]) * (y - j);
+  }
+
+  /** Foam and shove ride the swash; the trail refills and shoved water drifts back. */
+  private advect(dt: number) {
+    const { W, H, wet, bgV, jEnd, rho, rhoB, xiX, xiY, xiXB, xiYB } = this;
+    const refill = 1 - Math.exp(-dt / WAKE.foamRefill);
+    const keep = Math.exp(-dt / WAKE.shoveRelax);
+    const max = WAKE.shoveMax;
+    // The advancing edge carries its own foam: extend the last wet value a few cells onto the sand,
+    // so sampling across the waterline doesn't mix in untouched foam.
+    for (let i = 0; i < W; i++) {
+      for (let j = 1; j < jEnd; j++) {
+        const k = j * W + i;
+        if (!wet[k] && wet[k - W]) {
+          const last = rho[k - W];
+          for (let e = 0; e < 3 && j + e < H; e++) rho[k + e * W] = last;
+          break;
+        }
+      }
+    }
+    for (let j = 0; j < jEnd; j++) {
+      for (let i = 0; i < W; i++) {
+        const k = j * W + i;
+        if (!wet[k]) {
+          rhoB[k] = 1;
+          xiXB[k] = 0;
+          xiYB[k] = 0;
+          continue;
+        }
+        const y = j - bgV[k] * dt;
+        const r = this.sampleY(rho, i, y);
+        rhoB[k] = r + (1 - r) * refill;
+        let x = this.sampleY(xiX, i, y) * keep;
+        let z = this.sampleY(xiY, i, y) * keep;
+        const l = Math.hypot(x, z);
+        if (l > max) {
+          x *= max / l;
+          z *= max / l;
+        }
+        xiXB[k] = x;
+        xiYB[k] = z;
+      }
+    }
+    // Write back; a little spreading softens the trail from its sides.
+    const kap = Math.min(0.2, 0.7 * dt);
+    for (let j = 0; j < jEnd; j++) {
+      for (let i = 0; i < W; i++) {
+        const k = j * W + i;
+        xiX[k] = xiXB[k];
+        xiY[k] = xiYB[k];
+        if (!wet[k]) {
+          rho[k] = 1;
+          continue;
+        }
+        const c = rhoB[k];
+        if (i === 0 || j === 0 || i === W - 1 || j === H - 1) {
+          rho[k] = c;
+          continue;
+        }
+        const l = wet[k - 1] ? rhoB[k - 1] : c;
+        const r = wet[k + 1] ? rhoB[k + 1] : c;
+        const up = wet[k - W] ? rhoB[k - W] : c;
+        const dn = wet[k + W] ? rhoB[k + W] : c;
+        const x = c + kap * (l + r + up + dn - 4 * c);
+        rho[k] = x < 0 ? 0 : x > 3 ? 3 : x;
+      }
+    }
+  }
+
+  private toCells() {
+    const { W, cols, rows, rho, xiX, xiY, cellRho, cellXiX, cellXiY } = this;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        const k0 = r * CELL_ASPECT * W + c;
+        const k1 = k0 + W;
+        cellRho[i] = 0.5 * (rho[k0] + rho[k1]);
+        cellXiX[i] = 0.5 * (xiX[k0] + xiX[k1]);
+        cellXiY[i] = (0.5 * (xiY[k0] + xiY[k1])) / CELL_ASPECT;
+      }
+    }
+  }
+}
+
 /* ─────────────────────────── Simulation ───────────────────────── */
 
 type Wave = {
@@ -275,10 +672,14 @@ type WaveEvent = { size: number; pan: number; up: number; hold: number; down: nu
 class Surf {
   t = 0;
   readonly glyph: Uint8Array;
+  readonly offX: Float32Array; // sub-cell shove per glyph, in cells
+  readonly offY: Float32Array;
+  readonly wake: Wake;
   onWave: ((e: WaveEvent) => void) | null = null;
 
   private waves: Wave[] = [];
   private F: Float32Array; // foam memory (advected with the water)
+  private D: Float32Array; // foam the rolls deposit this frame, merged into F after shading
   private Fb: Float32Array;
   private E: Float32Array; // waterline row per column
   private prevE: Float32Array;
@@ -298,11 +699,15 @@ class Surf {
   private laceExt = 12; // rows of lace behind the waterline, follows recent wave size
   private rs: number; // row scale vs. a 62-row reference screen
 
-  constructor(readonly cols: number, readonly rows: number, seed: number) {
+  constructor(readonly cols: number, readonly rows: number, seed: number, pxPerCol: number) {
     const n = cols * rows;
     this.glyph = new Uint8Array(n);
+    this.offX = new Float32Array(n);
+    this.offY = new Float32Array(n);
+    this.wake = new Wake(cols, rows, pxPerCol);
     this.F = new Float32Array(n);
     this.Fb = new Float32Array(n);
+    this.D = new Float32Array(n);
     this.E = new Float32Array(cols).fill(REST * rows);
     this.prevE = new Float32Array(cols).fill(REST * rows);
     this.vE = new Float32Array(cols);
@@ -490,6 +895,8 @@ class Surf {
       this.sprayD[c] = adv > 0.02 ? (0.5 + 2.6 * adv) * rs : 0; // spray only while running up
     }
 
+    this.wake.step(dt, E, vE, rs);
+
     // Foam rides the swash up and drains with the backwash. Anything left on the
     // sand dissolves within a fraction of a second, so the beach stays clean.
     const keepWater = Math.exp(-dt / 5.5);
@@ -522,14 +929,42 @@ class Surf {
 
   /** Decide one character per cell. */
   private shade() {
-    const { cols, rows, rs, t, noise, E, sprayD, glyph, waves, laceA, laceB, bubbles, laceExt, thickCol } = this;
+    const { cols, rows, rs, t, noise, E, sprayD, glyph, waves, laceA, laceB, laceExt, thickCol } = this;
     const F = this.F;
     const deepTop = 0.12 * rows;
+    const { offX, offY } = this;
+    const { cellRho, cellXiX, cellXiY, post } = this.wake;
 
-    for (let r = 0; r < rows; r++) {
-      const Y = r * CELL_ASPECT;
-      for (let c = 0; c < cols; c++) {
+    for (let r0 = 0; r0 < rows; r0++) {
+      for (let c0 = 0; c0 < cols; c0++) {
+        const i0 = r0 * cols + c0; // where the glyph is drawn
+
+        // The cursor's post leaves a hole (ragged at the rim).
+        if (post.on) {
+          const px = c0 + 0.5 - post.x;
+          const py = (r0 + 0.5 - post.y) * CELL_ASPECT;
+          if (px * px + py * py < (post.r * (0.86 + 0.28 * hash3(c0, r0, 9))) ** 2) {
+            this.depositAt(c0, r0);
+            glyph[i0] = 0;
+            continue;
+          }
+        }
+        // Shove: shade the water that was pushed here (whole cells), then draw it at the sub-cell
+        // remainder, so characters slide out of the way instead of popping between cells.
+        const sx = cellXiX[i0];
+        const sy = cellXiY[i0];
+        const kx = Math.round(sx);
+        const ky = Math.round(sy);
+        offX[i0] = sx - kx;
+        offY[i0] = sy - ky;
+        const c = Math.min(cols - 1, Math.max(0, c0 - kx));
+        const r = Math.min(rows - 1, Math.max(0, r0 - ky));
         const i = r * cols + c;
+        const unshoved = i === i0;
+        if (!unshoved) this.depositAt(c0, r0); // the foam memory always follows the untouched sea
+        const foam = cellRho[i0]; // foam the cursor has left here (1 = untouched, 0 = cleared, >1 = heaped)
+
+        const Y = r * CELL_ASPECT;
         const e = E[c];
         const d = e - r; // rows behind the waterline (> 0 = water)
         let dens = 0;
@@ -598,28 +1033,11 @@ class Surf {
         }
 
         // Breaking roll: heavy, bubbly foam right behind each wave front
+        // Breaking roll: heavy, bubbly foam right behind each wave front
         for (let wi = 0; wi < waves.length; wi++) {
           const w = waves[wi];
-          if (w.strength < 0.01) continue;
-          const dd = w.front[c] - r;
-          const tk = w.thick[c];
-          const rwMax = w.rollW * w.rollScale * tk * 1.7;
-          if (dd < -1.2 || dd > rwMax) continue;
-          const dde = dd + noise.noise(c * 0.21 + 400, Y * 0.21 + t * 0.5) * w.fizz;
-          const clump = noise.noise(c * 0.054 + 500, Y * 0.054 + t * 0.08);
-          const rw = w.rollW * w.rollScale * tk * (1 + 0.6 * clump);
-          let roll = smooth(-0.6, 0.6, dde) * (1 - smooth(rw * 0.45, rw, dde));
-          if (roll > 0.01) {
-            bubbles.eval(c, Y - w.front[c] * CELL_ASPECT * 0.9);
-            const holes = smooth(0.12, 0.42, bubbles.f1);
-            roll *= (0.7 + 0.45 * noise.noise(c * 0.12 + 600, Y * 0.12 - t * 0.3)) * (0.5 + 0.6 * holes);
-          }
-          roll += 0.45 * smooth(-0.6, 0.3, dde) * (1 - smooth(0.4, 2, dde));
-          roll *= w.strength;
-          if (roll > 0.02 && d > 0) {
-            const dep = roll * w.deposit * (0.75 + 0.25 * tk);
-            if (dep > F[i]) F[i] = dep;
-          }
+          const roll = this.roll(w, c, r);
+          if (unshoved && roll > 0.02 && d > 0) this.deposit(w, i, c, roll);
           if (roll > dens) {
             dens = roll;
             k = 3;
@@ -627,16 +1045,70 @@ class Surf {
         }
 
         if (k === 0 || dens < 0.06) {
-          glyph[i] = 0;
+          glyph[i0] = 0;
           continue;
         }
         if (k === 3 && dens < 0.3) k = 2; // faint foam reads as lace, not bright dots
+        // The cursor thins out the foam it has cleared and thickens what it has heaped up, without
+        // changing what kind of foam (or which colour) a character is.
+        if (k >= 2 && foam !== 1) {
+          dens *= foam < 1 ? foam : 1 + WAKE.heap * (foam - 1);
+          if (dens < 0.06) {
+            glyph[i0] = 0;
+            continue;
+          }
+        }
         const len = RAMPS[k].length;
         const jit = (hash3(c, r, 7) - 0.5) * 0.08;
         let idx = 1 + Math.floor(clamp01(dens + jit) * 0.999 * (len - 1));
         if (idx > len - 1) idx = len - 1;
-        glyph[i] = (k << 4) | idx;
+        glyph[i0] = (k << 4) | idx;
       }
+    }
+
+    // Foam left behind by the rolls joins the memory once the frame is shaded.
+    const D = this.D;
+    for (let i = 0; i < D.length; i++) {
+      if (D[i] > F[i]) F[i] = D[i];
+      D[i] = 0;
+    }
+  }
+
+  /** Breaking-roll foam that wave w puts at a cell (0 if none). */
+  private roll(w: Wave, c: number, r: number) {
+    if (w.strength < 0.01) return 0;
+    const dd = w.front[c] - r;
+    const tk = w.thick[c];
+    const rwMax = w.rollW * w.rollScale * tk * 1.7;
+    if (dd < -1.2 || dd > rwMax) return 0;
+    const { noise, bubbles, t } = this;
+    const Y = r * CELL_ASPECT;
+    const dde = dd + noise.noise(c * 0.21 + 400, Y * 0.21 + t * 0.5) * w.fizz;
+    const clump = noise.noise(c * 0.054 + 500, Y * 0.054 + t * 0.08);
+    const rw = w.rollW * w.rollScale * tk * (1 + 0.6 * clump);
+    let roll = smooth(-0.6, 0.6, dde) * (1 - smooth(rw * 0.45, rw, dde));
+    if (roll > 0.01) {
+      bubbles.eval(c, Y - w.front[c] * CELL_ASPECT * 0.9);
+      const holes = smooth(0.12, 0.42, bubbles.f1);
+      roll *= (0.7 + 0.45 * noise.noise(c * 0.12 + 600, Y * 0.12 - t * 0.3)) * (0.5 + 0.6 * holes);
+    }
+    roll += 0.45 * smooth(-0.6, 0.3, dde) * (1 - smooth(0.4, 2, dde));
+    return roll * w.strength;
+  }
+
+  /** The rolls leave foam behind in the water. */
+  private deposit(w: Wave, i: number, c: number, roll: number) {
+    const dep = roll * w.deposit * (0.75 + 0.25 * w.thick[c]);
+    if (dep > this.D[i]) this.D[i] = dep;
+  }
+
+  /** Deposit for a cell the cursor has shoved or covered, from the sea as it would be without it. */
+  private depositAt(c: number, r: number) {
+    if (this.E[c] - r <= 0) return;
+    const i = r * this.cols + c;
+    for (const w of this.waves) {
+      const roll = this.roll(w, c, r);
+      if (roll > 0.02) this.deposit(w, i, c, roll);
     }
   }
 }
@@ -675,7 +1147,7 @@ function buildAtlas(cw: number, ch: number): Atlas {
 }
 
 function draw(ctx: CanvasRenderingContext2D, surf: Surf, atlas: Atlas, cw: number, ch: number) {
-  const { cols, glyph } = surf;
+  const { cols, glyph, offX, offY } = surf;
   const { canvas, sw, sh, pad } = atlas;
   ctx.fillStyle = BG;
   ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -684,7 +1156,10 @@ function draw(ctx: CanvasRenderingContext2D, surf: Surf, atlas: Atlas, cw: numbe
     if (g === 0) continue;
     const r = (i / cols) | 0;
     const c = i - r * cols;
-    ctx.drawImage(canvas, (g & 15) * sw, (g >> 4) * sh, sw, sh, c * cw - pad, r * ch - pad, sw, sh);
+    // at the position the cursor shoved it to
+    const x = Math.round((c + offX[i]) * cw) - pad;
+    const y = Math.round((r + offY[i]) * ch) - pad;
+    ctx.drawImage(canvas, (g & 15) * sw, (g >> 4) * sh, sw, sh, x, y, sw, sh);
   }
 }
 
@@ -1016,6 +1491,7 @@ export default function Shoreline() {
     let firstSetup = true;
     let cw = 0;
     let ch = 0;
+    let pointer: { x: number; y: number } | null = null; // last mouse position, CSS px
 
     const setup = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1027,12 +1503,13 @@ export default function Shoreline() {
       ch = Math.round(cw * CELL_ASPECT);
       const cols = Math.ceil(canvas.width / cw);
       const rows = Math.ceil(canvas.height / ch);
-      surf = new Surf(cols, rows, (Math.random() * 2 ** 31) | 0);
+      surf = new Surf(cols, rows, (Math.random() * 2 ** 31) | 0, cw / dpr);
       surf.setLimit(reachLimit(idRef.current?.getBoundingClientRect(), cols, rows, cw, ch, dpr));
       // First load: a calm sea, then a big swell. After a resize: resume mid-rhythm.
       if (firstSetup) surf.introSwell(0.1);
       else surf.prewarm(6);
       firstSetup = false;
+      if (pointer) surf.wake.setPointer(pointer.x, pointer.y);
       surf.onWave = (e) => {
         if (surfAudio && getSoundPref()) surfAudio.wave(e);
       };
@@ -1067,13 +1544,43 @@ export default function Shoreline() {
         raf = requestAnimationFrame(frame);
       }
     };
+    // Cursor in the water: mouse only (touch is ignored), and off entirely for reduced motion.
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      pointer = { x: e.clientX, y: e.clientY };
+      surf?.wake.setPointer(pointer.x, pointer.y);
+    };
+    const onPointerOut = (e: PointerEvent) => {
+      if (e.relatedTarget) return; // only when it leaves the window
+      pointer = null;
+      surf?.wake.setPointer(null);
+    };
+    const onBlur = () => {
+      pointer = null;
+      surf?.wake.setPointer(null);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      surf?.wake.poke(e.clientX, e.clientY);
+    };
+
     window.addEventListener('resize', onResize);
     document.addEventListener('visibilitychange', onVisibility);
+    if (!reduceMotion) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointerout', onPointerOut);
+      window.addEventListener('blur', onBlur);
+      canvas.addEventListener('pointerdown', onPointerDown);
+    }
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(resizeTimer);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerout', onPointerOut);
+      window.removeEventListener('blur', onBlur);
+      canvas.removeEventListener('pointerdown', onPointerDown);
     };
   }, []);
 
