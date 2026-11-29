@@ -1030,7 +1030,7 @@ export default function Shoreline() {
       surf = new Surf(cols, rows, (Math.random() * 2 ** 31) | 0);
       surf.setLimit(reachLimit(idRef.current?.getBoundingClientRect(), cols, rows, cw, ch, dpr));
       // First load: a calm sea, then a big swell. After a resize: resume mid-rhythm.
-      if (firstSetup) surf.introSwell(0.6);
+      if (firstSetup) surf.introSwell(0.1);
       else surf.prewarm(6);
       firstSetup = false;
       surf.onWave = (e) => {
