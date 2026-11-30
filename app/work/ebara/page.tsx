@@ -125,7 +125,7 @@ export default function Home() {
               rel="noopener noreferrer"
               className="inline-flex h-[30px] items-center gap-1.5 rounded-full border border-current/15 px-3 transition-colors hover:border-current/40"
             >
-              <span className="opacity-60">Web Redesign</span>
+              <span className="opacity-80">Company:</span>
               <span>Ebara Technologies</span>
               <svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M7 17 17 7" />
@@ -135,10 +135,10 @@ export default function Home() {
             </a>
           </li>
           {[
-            ["Focus", "Navigation"],
+            ["Team:", "1 Designer (me)"],
           ].map(([label, value]) => (
             <li key={label} className="inline-flex h-[30px] items-center gap-1.5 rounded-full border border-current/15 px-3">
-              <span className="opacity-60">{label}</span>
+              <span className="opacity-80">{label}</span>
               <span>{value}</span>
             </li>
           ))}
@@ -152,15 +152,15 @@ export default function Home() {
             />
           </figure>
           <p className="text-lg mb-3">
-            Most of us have never bought anything this expensive online, so my work began by asking:{" "}
-            <em>how should navigation work for a purchase like this?</em>
-          </p>
+  Most of us have never bought anything this expensive online, so my work around Ebara&rsquo;s website redesign began by asking:{" "}
+  <em>how should navigation work for a purchase like this?</em>
+</p>
           <hr className="border-current/20 mb-3.5" />
 
           <h2 className="max-w-[36ch] text-[21px] font-semibold tracking-tight leading-snug text-balance mb-3">Untangling Choice Architecture</h2>
-          <p className="text-lg mb-3">To explore that question, I interviewed stakeholders (senior leadership & sales reps) and audited our navigation’s choice architecture.</p>
-<p className="text-lg mb-3"> something here. Combined, the qualitative and quantitative findings pointed toward two audiences:</p>
-          <p className="text-lg mb-3">
+          <p className="text-lg mb-3">I started by interviewing senior leadership and sales reps to build a clear picture of our audience. These conversations centered on what stood in the way of sales conversions.</p>
+<p className="text-lg mb-3">For quantitative data, I ran a funnel analysis and audited our choice architecture to map user journeys and drop-offs. Layered with my interview insights, the data signaled two audiences:</p>
+<p className="text-lg mb-3">
   <span className="font-semibold">1. Engineers who know what they need</span>. They’re looking for technical specifications, but layers of navigation stall them.</p>
           <figure className="mx-0 mb-10">
             <JourneyChart {...engineerJourney} />
