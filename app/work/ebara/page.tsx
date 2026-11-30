@@ -155,7 +155,7 @@ export default function Home() {
   Most of us have never bought anything this expensive online, so my work around Ebara&rsquo;s website redesign began by asking:{" "}
   <em>how should navigation work for a purchase like this?</em>
 </p>
-          <hr className="border-current/20 mb-3.5" />
+          <hr className="border-current/20 my-4" />
 
           <h2 className="max-w-[36ch] text-[21px] font-semibold tracking-tight leading-snug text-balance mb-3">Untangling Choice Architecture</h2>
           <p className="text-lg mb-3">I started by interviewing senior leadership and sales reps to build a clear picture of our audience. These conversations centered on what stood in the way of sales conversions.</p>
@@ -166,16 +166,16 @@ export default function Home() {
             <JourneyChart {...engineerJourney} />
           </figure>
 
-          <p className="text-lg mb-3">
+          <p className="text-lg mt-2 -mb-7">
   <span className="font-semibold">2. Visitors exploring what they need</span>. They’re looking for smaller accessory purchases, but get lost in a tangle of choices.</p>
           <figure className="mx-0 mb-10">
             <JourneyChart {...newBuyerJourney} />
           </figure>
-          <p className="text-lg mb-3">Though they arrived with different goals, both were nudged away by high interaction costs before finding what they came for.</p>
-          <hr className="border-current/20 mb-3.5" />
+          <hr className="border-current/20 mb-5 -mt-2" />
 
 
           <h2 className="max-w-[36ch] text-[21px] font-semibold tracking-tight leading-snug text-balance mb-3">Forming Hypotheses</h2>
+                    <p className="text-lg mb-3">Though they arrived with different goals, both were nudged away by high interaction costs before finding what they came for.</p>
 <p className="text-lg mb-8">Thinking inversely, I started from where users dropped off and designed backward. That led to two hypotheses.</p>
 
 <dl className="mb-8 grid gap-x-6 gap-y-6 pt-6 sm:grid-cols-[9rem_1fr]">
@@ -184,6 +184,8 @@ export default function Home() {
   <dt className="font-semibold">Performance</dt>
   <dd className="text-lg opacity-80">Through a mega menu, each level would open in place, instead of reloading the full page on every click.</dd>
 </dl>
+          <hr className="border-current/20 mb-3.5" />
+
 
           <figure className="mt-5">
   <ChoiceArchitecture />
