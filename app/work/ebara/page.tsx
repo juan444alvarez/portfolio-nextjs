@@ -114,7 +114,7 @@ export default function Home() {
   return (
     <div className="overflow-x-clip">
         <div className="mx-auto w-full max-w-[540px] text-pretty">
-          <h1 className="max-w-[36ch] text-[22px] font-semibold tracking-tight leading-snug text-balance mt-10">
+          <h1 className="max-w-[36ch] text-[23px] font-semibold tracking-tight leading-snug text-balance mt-10">
             Rethinking Product Navigation for $250K+ Industrial Systems
           </h1>
           <ul className="mt-3.5 mb-4.5 flex items-start gap-2 text-[15px]">
