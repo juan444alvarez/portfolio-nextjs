@@ -152,13 +152,13 @@ export default function Home() {
             />
           </figure>
           <p className="text-lg mb-3">
-  Most of us have never bought anything this expensive online, so my work around Ebara&rsquo;s website redesign began by asking:{" "}
+  Most of us have never bought anything this expensive online, so my work on Ebara&rsquo;s website redesign began by asking:{" "}
   <em>how should navigation work for a purchase like this?</em>
 </p>
           <hr className="border-current/20 my-4" />
 
           <h2 className="max-w-[36ch] text-[21px] font-semibold tracking-tight leading-snug text-balance mb-3">Untangling Choice Architecture</h2>
-          <p className="text-lg mb-3">I started by interviewing senior leadership and sales reps to build a clear picture of our audience. These conversations centered on what stood in the way of sales conversions.</p>
+<p className="text-lg mb-3">I started by interviewing senior leadership and sales reps to build a clear picture of our audience. Together, we dug into what held visitors back from buying and why sales stalled.</p>
 <p className="text-lg mb-3">For quantitative data, I ran a funnel analysis and audited our choice architecture to map user journeys and drop-offs. Layered with my interview insights, the data signaled two audiences:</p>
 <p className="text-lg mb-3">
   <span className="font-semibold">1. Engineers who know what they need</span>. They’re looking for technical specifications, but layers of navigation stall them.</p>
@@ -176,14 +176,17 @@ export default function Home() {
 
           <h2 className="max-w-[36ch] text-[21px] font-semibold tracking-tight leading-snug text-balance mb-3">Forming Hypotheses</h2>
                     <p className="text-lg mb-3">Though they arrived with different goals, both were nudged away by high interaction costs before finding what they came for.</p>
-<p className="text-lg mb-8">Thinking inversely, I started from where users dropped off and designed backward. That led to two hypotheses.</p>
-
-<dl className="mb-8 grid gap-x-6 gap-y-6 pt-6 sm:grid-cols-[9rem_1fr]">
-  <dt className="font-semibold">Findability</dt>
-  <dd className="text-lg opacity-80">Through progressive disclosure, a guided path would lead users to what they need, instead of leaving them to find it alone.</dd>
-  <dt className="font-semibold">Performance</dt>
-  <dd className="text-lg opacity-80">Through a mega menu, each level would open in place, instead of reloading the full page on every click.</dd>
-</dl>
+<p className="text-lg mb-5.5">Thinking inversely, I began at each audience’s point of abandonment and worked backward to two hypotheses:</p>
+<ol className="mb-6.5 flex flex-col gap-6">
+  <li className="grid grid-cols-[54px_1fr] items-center gap-5">
+    <span aria-hidden="true" className="text-[40px] leading-none font-light tabular-nums opacity-80">01</span>
+    <p className="text-[18px] leading-7 font-medium">Progressive disclosure will guide users to what they need, rather than leave them to find it alone.</p>
+  </li>
+  <li className="grid grid-cols-[54px_1fr] items-center gap-5">
+    <span aria-hidden="true" className="text-[40px] leading-none font-light tabular-nums opacity-80">02</span>
+    <p className="text-[18px] leading-7 font-medium">A mega menu will make browsing feel faster, rather than break users’ flow with a new page on every click.</p>
+  </li>
+</ol>
           <hr className="border-current/20 mb-3.5" />
 
 
