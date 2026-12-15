@@ -31,14 +31,14 @@ export default function Navbar() {
         Juan Alvarez
       </Link>
 
-      <Group
+        <Group
         className="justify-self-center"
         items={[
-          <Link key="about" href="/about" className={text}>
-            About
-          </Link>,
           <Link key="work" href="/work" className={text}>
             Work
+          </Link>,
+          <Link key="about" href="/about" className={text}>
+            About
           </Link>,
         ]}
       />
