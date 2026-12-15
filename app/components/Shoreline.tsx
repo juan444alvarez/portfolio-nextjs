@@ -1,14 +1,16 @@
 'use client';
 
 /**
- * Shoreline — homepage hero: an ASCII surf experiment.
+ * Shoreline — an ASCII surf experiment, drawn as a framed art piece.
  *
- * A bird's-eye surf experiment: ocean at the top of the viewport, sand at the
- * bottom. Every visit opens on a calm sea and one big swell rolling in from the
+ * A bird's-eye surf experiment: ocean at the top of the frame, sand at the
+ * bottom. It fills whatever container it is placed in (give that container a
+ * size), and only reacts to the cursor while it is over the frame. Every visit opens on a calm sea and one big swell rolling in from the
  * top. After that, heavy waves arrive in slow sets (mostly mid-sized, one or two
  * big ones placed at random). Each wave reaches further in a few places, with
- * thicker foam there, then drains away completely, leaving clean sand. The water
- * flows around the links instead of over them.
+ * thicker foam there, then drains away completely, leaving clean sand. The biggest
+ * waves run just past the bottom edge, with about half their white foam still on
+ * screen.
  *
  * The cursor is a small post standing in the water. The water parts around it
  * and characters slide out of its way, then drift back. Dragged through foam,
@@ -17,32 +19,23 @@
  * character's colour. A click nudges the characters around it outward. (Mouse
  * only; off when the visitor prefers reduced motion.)
  *
- * The links sit in a row of frosted-glass pills, with the sound toggle as a
- * round pill at the end. Sound starts muted; that pill turns it on.
+ * Sound starts muted. SoundToggle (exported at the bottom, placed in the navbar)
+ * turns it on for the whole site: a quiet surf rumble on every page, plus each
+ * wave's crash while Shoreline is on screen.
  *
  * Everything is procedural: noise-driven foam on a <canvas> character grid, and
  * Web Audio surf synthesized from filtered noise (no assets, no dependencies).
  */
 
-import Link from 'next/link';
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 /* ───────────────────────────── Look ───────────────────────────── */
 
-const BG = '#08131D';
 // index = cell class: 1 deep water · 2 lace · 3 foam · 4 spray
 const CLASS_COLORS = ['', '#2E5672', '#7DB4CE', '#F2FBFF', '#A6D3E8'];
 const RAMPS = ['', ' .-~~≈', ' .·:°o~oO', ' .·:oO0@@', ' .°o'];
 const FOAM_GLOW = 'rgba(170, 225, 255, 0.45)';
-const PILL_COLOR = '#CFE2EB';
-const HOVER_COLOR = '#F2FBFF';
-const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
-
-const LINKS = [
-  { label: 'about', href: '/about' },
-  { label: 'work', href: '/work' },
-  { label: 'lab', href: '/lab' },
-];
+const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace'; // glyphs on the canvas
 
 const CELL_W = 7.2; // CSS px per character column (grid density)
 const MAX_COLS = 240; // on very wide screens, characters grow instead of the grid
@@ -65,7 +58,9 @@ const RHYTHM = {
 } as const;
 
 const REST = 0.17; // resting waterline, fraction of viewport height
-const OPEN_REACH = 0.97; // furthest the swash may run where nothing is in the way
+// How far past the bottom edge a wave front may run, as a share of its white roll
+// band. ~0.3 keeps roughly half of the dense white foam on screen.
+const EDGE_OVERSHOOT = 0.3;
 
 /* ───────────────────────────── Wake ───────────────────────────── */
 // The cursor as a post standing in the water (see Wake below).
@@ -685,7 +680,6 @@ class Surf {
   private prevE: Float32Array;
   private vE: Float32Array; // waterline speed (rows/s, + = running up the beach)
   private rest: Float32Array;
-  private limit: Float32Array; // furthest reach per column (fraction of height)
   private sprayD: Float32Array;
   private thickCol: Float32Array; // foam thickness along the current waterline
   private rand: () => number;
@@ -712,7 +706,6 @@ class Surf {
     this.prevE = new Float32Array(cols).fill(REST * rows);
     this.vE = new Float32Array(cols);
     this.rest = new Float32Array(cols);
-    this.limit = new Float32Array(cols).fill(OPEN_REACH);
     this.sprayD = new Float32Array(cols);
     this.thickCol = new Float32Array(cols).fill(1);
     this.rand = mulberry32(seed);
@@ -722,11 +715,6 @@ class Surf {
     this.bubbles = new Worley(1.8, this.rand);
     this.rhythm = new SetRhythm(this.rand);
     this.rs = rows / 62;
-  }
-
-  /** Per-column reach limit, as a fraction of the viewport height. */
-  setLimit(limit: Float32Array) {
-    this.limit.set(limit.subarray(0, this.cols));
   }
 
   /** Calm sea, then one big swell rolls in from the top: the first thing a visitor sees. */
@@ -807,7 +795,7 @@ class Surf {
   }
 
   private updateFront(w: Wave) {
-    const { cols, rows, noise, t, limit } = this;
+    const { cols, rows, noise, t } = this;
     const age = t - w.t0;
     const { up, hold, down } = w;
     let phase: 0 | 1 | 2;
@@ -830,7 +818,10 @@ class Surf {
     }
     for (let c = 0; c < cols; c++) {
       const shape = w.shape[c] + 0.035 * noise.noise(c * 0.021, w.wobble + age * 0.04);
-      const reach = softCap(w.reach + shape, limit[c]);
+      // The front may run slightly past the bottom edge, but no further than part of
+      // its white roll, so the foam always shows on screen.
+      const cap = 1 + (EDGE_OVERSHOOT * w.rollW * w.thick[c]) / rows;
+      const reach = softCap(w.reach + shape, cap);
       let pos: number;
       if (phase === 0) pos = lerp(Math.min(w.start + 0.4 * shape, reach), reach, e);
       else if (phase === 1) pos = reach;
@@ -1149,8 +1140,8 @@ function buildAtlas(cw: number, ch: number): Atlas {
 function draw(ctx: CanvasRenderingContext2D, surf: Surf, atlas: Atlas, cw: number, ch: number) {
   const { cols, glyph, offX, offY } = surf;
   const { canvas, sw, sh, pad } = atlas;
-  ctx.fillStyle = BG;
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  // Transparent: the page's own background shows through between the characters.
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   for (let i = 0; i < glyph.length; i++) {
     const g = glyph[i];
     if (g === 0) continue;
@@ -1161,22 +1152,6 @@ function draw(ctx: CanvasRenderingContext2D, surf: Surf, atlas: Atlas, cw: numbe
     const y = Math.round((r + offY[i]) * ch) - pad;
     ctx.drawImage(canvas, (g & 15) * sw, (g >> 4) * sh, sw, sh, x, y, sw, sh);
   }
-}
-
-/** Reach limit per column: the swash stops short of the links and flows around them. */
-function reachLimit(box: DOMRect | undefined, cols: number, rows: number, cw: number, ch: number, dpr: number) {
-  const limit = new Float32Array(cols).fill(OPEN_REACH);
-  if (!box || box.width === 0) return limit;
-  const margin = 3.5 * (rows / 62); // rows of clear sand above the links (spray included)
-  const top = Math.max(REST + 0.2, ((box.top * dpr) / ch - margin) / rows);
-  const left = (box.left * dpr) / cw - 4;
-  const right = (box.right * dpr) / cw + 4;
-  const feather = 14;
-  for (let c = 0; c < cols; c++) {
-    const inside = smooth(left - feather, left, c) * (1 - smooth(right, right + feather, c));
-    limit[c] = lerp(OPEN_REACH, Math.min(OPEN_REACH, top), inside);
-  }
-  return limit;
 }
 
 /* ───────────────────────────── Sound ──────────────────────────── */
@@ -1195,7 +1170,6 @@ class SurfAudio {
   private bedStarted = false;
   private wanted = false; // whether sound should be playing right now
   private suspendTimer = 0;
-  private waveOuts = new Set<AudioNode>();
 
   static create(): SurfAudio | null {
     const AC =
@@ -1277,12 +1251,6 @@ class SurfAudio {
     void (this.ctx as AudioContext).suspend?.().catch(() => undefined);
   }
 
-  /** Silence waves still scheduled from an earlier visit to the page. */
-  dropWaves() {
-    this.waveOuts.forEach((out) => out.disconnect());
-    this.waveOuts.clear();
-  }
-
   wave({ size, pan, up, hold, down }: WaveEvent) {
     if (!this.running) return;
     const ctx = this.ctx;
@@ -1296,7 +1264,6 @@ class SurfAudio {
       out = (ctx as BaseAudioContext).createGain();
     }
     out.connect(this.master);
-    this.waveOuts.add(out);
     const end = t + up + hold + down + 1;
     const att = 0.45 + 0.5 * (1 - size); // gentle swell into the break
 
@@ -1354,7 +1321,6 @@ class SurfAudio {
 
     window.setTimeout(() => {
       out.disconnect();
-      this.waveOuts.delete(out);
     }, (end - ctx.currentTime + 0.5) * 1000);
   }
 
@@ -1440,14 +1406,14 @@ class SurfAudio {
 }
 
 /* ─────────────────────── Sound preference ─────────────────────── */
-// Muted at the start of every visit; the visitor turns it on with the speaker icon.
+// Muted at the start of every visit; the visitor turns it on with SoundToggle.
 // Kept outside React and read with useSyncExternalStore, so nothing has to copy
 // it into state from an effect.
 //
 // The audio engine lives out here too, for the whole visit. It is created by the
-// first unmute click (the gesture browsers need before playing audio), paused when
-// the visitor leaves the landing page, and resumed when they come back, so the
-// preference and what is actually playing can't drift apart.
+// first unmute click (the gesture browsers need before playing audio) and keeps
+// playing across pages, so the setting and what is actually playing can't drift
+// apart.
 
 let soundPref = false;
 let surfAudio: SurfAudio | null = null;
@@ -1471,17 +1437,20 @@ function subscribeSoundPref(listener: () => void) {
   };
 }
 
+/** Play one wave's sound, if sound is on. Called each time a wave breaks. */
+function playWave(e: WaveEvent) {
+  if (surfAudio && soundPref) surfAudio.wave(e);
+}
+
 /* ───────────────────────────── Page ───────────────────────────── */
 
 export default function Shoreline() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const idRef = useRef<HTMLDivElement>(null);
-  const soundOn = useSyncExternalStore(subscribeSoundPref, getSoundPref, getSoundPrefOnServer);
 
   // Sea + render loop
   useEffect(() => {
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d', { alpha: false });
+    const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
 
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1491,12 +1460,18 @@ export default function Shoreline() {
     let firstSetup = true;
     let cw = 0;
     let ch = 0;
-    let pointer: { x: number; y: number } | null = null; // last mouse position, CSS px
+    let pointer: { x: number; y: number } | null = null; // last mouse position, CSS px inside the canvas
+    let sizeW = 0;
+    let sizeH = 0;
 
+    // Sized to its container, not the window: the sea fills whatever box it is placed in.
     const setup = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w === 0 || h === 0) return; // not laid out yet; the resize observer calls again
+      sizeW = w;
+      sizeH = h;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       cw = Math.max(Math.round(CELL_W * dpr), Math.ceil(canvas.width / MAX_COLS));
@@ -1504,15 +1479,12 @@ export default function Shoreline() {
       const cols = Math.ceil(canvas.width / cw);
       const rows = Math.ceil(canvas.height / ch);
       surf = new Surf(cols, rows, (Math.random() * 2 ** 31) | 0, cw / dpr);
-      surf.setLimit(reachLimit(idRef.current?.getBoundingClientRect(), cols, rows, cw, ch, dpr));
       // First load: a calm sea, then a big swell. After a resize: resume mid-rhythm.
       if (firstSetup) surf.introSwell(0.1);
       else surf.prewarm(6);
       firstSetup = false;
       if (pointer) surf.wake.setPointer(pointer.x, pointer.y);
-      surf.onWave = (e) => {
-        if (surfAudio && getSoundPref()) surfAudio.wave(e);
-      };
+      surf.onWave = playWave; // heard only when sound is on
       atlas = buildAtlas(cw, ch);
       draw(ctx, surf, atlas, cw, ch);
     };
@@ -1533,9 +1505,13 @@ export default function Shoreline() {
 
     let resizeTimer = 0;
     const onResize = () => {
+      // The observer also fires once on start, and on changes that don't affect the size: skip those.
+      if (canvas.clientWidth === sizeW && canvas.clientHeight === sizeH) return;
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(setup, 150);
     };
+    const resizeObserver = new ResizeObserver(onResize);
+    resizeObserver.observe(canvas);
     const onVisibility = () => {
       if (document.hidden) {
         cancelAnimationFrame(raf);
@@ -1545,10 +1521,22 @@ export default function Shoreline() {
       }
     };
     // Cursor in the water: mouse only (touch is ignored), and off entirely for reduced motion.
+    // Positions are measured from the canvas's top-left corner, wherever it sits on the page.
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
-      pointer = { x: e.clientX, y: e.clientY };
-      surf?.wake.setPointer(pointer.x, pointer.y);
+      const box = canvas.getBoundingClientRect();
+      const x = e.clientX - box.left;
+      const y = e.clientY - box.top;
+      if (x < 0 || y < 0 || x > box.width || y > box.height) {
+        // Outside the art piece: lift the post out of the water.
+        if (pointer) {
+          pointer = null;
+          surf?.wake.setPointer(null);
+        }
+        return;
+      }
+      pointer = { x, y };
+      surf?.wake.setPointer(x, y);
     };
     const onPointerOut = (e: PointerEvent) => {
       if (e.relatedTarget) return; // only when it leaves the window
@@ -1561,10 +1549,10 @@ export default function Shoreline() {
     };
     const onPointerDown = (e: PointerEvent) => {
       if (e.pointerType === 'touch' || e.button !== 0) return;
-      surf?.wake.poke(e.clientX, e.clientY);
+      const box = canvas.getBoundingClientRect();
+      surf?.wake.poke(e.clientX - box.left, e.clientY - box.top);
     };
 
-    window.addEventListener('resize', onResize);
     document.addEventListener('visibilitychange', onVisibility);
     if (!reduceMotion) {
       window.addEventListener('pointermove', onPointerMove, { passive: true });
@@ -1575,7 +1563,7 @@ export default function Shoreline() {
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(resizeTimer);
-      window.removeEventListener('resize', onResize);
+      resizeObserver.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerout', onPointerOut);
@@ -1584,24 +1572,40 @@ export default function Shoreline() {
     };
   }, []);
 
-  // Sound: muted until the visitor clicks the speaker icon (see toggleSound).
-  useEffect(() => {
-    // Back on the landing page with sound on: drop waves left from the last visit
-    // (the master was faded to silence before pausing, so this is inaudible) and
-    // fade back in.
-    if (surfAudio && getSoundPref()) {
-      surfAudio.dropWaves();
-      surfAudio.enable(true);
-    }
+  return (
+    // Fills its container: give the parent a width and height (or an aspect-ratio).
+    <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
+      <canvas
+        ref={canvasRef}
+        role="img"
+        aria-label="Animated ASCII ocean waves washing in and out over a beach, seen from above"
+        style={{ display: 'block', width: '100%', height: '100%' }}
+      />
+    </div>
+  );
+}
 
+/* ────────────────────────── Sound toggle ──────────────────────── */
+
+/**
+ * Speaker icon that turns the sea sounds on and off, on every page. With sound
+ * on, the quiet surf rumble plays everywhere, and each wave is heard while
+ * Shoreline is on screen. Can sit anywhere (the navbar, say); pass a className.
+ */
+export function SoundToggle({ className }: { className?: string }) {
+  const soundOn = useSyncExternalStore(subscribeSoundPref, getSoundPref, getSoundPrefOnServer);
+
+  // Lives in the navbar, so this runs once for the whole visit, on every page.
+  useEffect(() => {
     // If the browser still holds audio paused (iOS can, e.g. after a call or
     // backgrounding), the visitor's next tap or key press anywhere resumes it.
-    // The speaker button handles its own taps in toggleSound.
+    // This button handles its own taps.
     const unlock = (e: Event) => {
       if (!surfAudio || surfAudio.running || !getSoundPref()) return;
       if (e.target instanceof Element && e.target.closest('[data-sound-toggle]')) return;
       surfAudio.enable(true);
     };
+    // Silent while the tab is in the background.
     const onVisibility = () => {
       if (!surfAudio) return;
       if (document.hidden) surfAudio.suspend();
@@ -1612,16 +1616,13 @@ export default function Shoreline() {
     return () => {
       for (const type of UNLOCK_EVENTS) window.removeEventListener(type, unlock, true);
       document.removeEventListener('visibilitychange', onVisibility);
-      // Leaving the landing page: fade out and pause. The preference is kept, and
-      // the engine is reused when the visitor comes back.
-      surfAudio?.enable(false);
     };
   }, []);
 
   const toggleSound = useCallback(() => {
     // Created inside the click: the user gesture browsers require before playing audio.
     if (!surfAudio) surfAudio = SurfAudio.create();
-    // Icon says on, but the browser is holding audio paused: this tap starts it
+    // Says on, but the browser is holding audio paused: this tap starts it
     // rather than muting, so one tap always does what the visitor expects.
     if (soundOn && surfAudio && !surfAudio.running) {
       surfAudio.enable(true);
@@ -1632,107 +1633,26 @@ export default function Shoreline() {
     surfAudio?.enable(next);
   }, [soundOn]);
 
-  const label = soundOn ? 'Mute wave sounds' : 'Play wave sounds';
+  const label = soundOn ? 'Mute sound' : 'Play sound';
 
   return (
-    <main style={{ position: 'fixed', inset: 0, background: BG, overflow: 'hidden', fontFamily: FONT_STACK }}>
-      <style>{`
-        .surf-pill {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          height: 36px;
-          padding: 0 18px;
-          box-sizing: border-box;
-          border-radius: 999px;
-          border: 1px solid rgba(242, 251, 255, 0.12);
-          background: rgba(16, 36, 52, 0.5);
-          -webkit-backdrop-filter: blur(14px) saturate(140%);
-          backdrop-filter: blur(14px) saturate(140%);
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 24px rgba(0, 0, 0, 0.25);
-          color: ${PILL_COLOR};
-          font: inherit;
-          font-size: 15px;
-          letter-spacing: 0.02em;
-          text-decoration: none;
-          cursor: pointer;
-          transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease;
-        }
-        .surf-pill:hover {
-          color: #FFFFFF;
-          border-color: rgba(242, 251, 255, 0.38);
-          background: rgba(28, 56, 78, 0.62);
-        }
-        .surf-pill:focus-visible { outline: 1px solid ${HOVER_COLOR}; outline-offset: 3px; }
-        .surf-pill--icon { width: 36px; padding: 0; }
-      `}</style>
-
-      <canvas
-        ref={canvasRef}
-        role="img"
-        aria-label="Animated ASCII ocean waves washing in and out over a beach, seen from above"
-        style={{ display: 'block', width: '100%', height: '100%' }}
-      />
-
-      <div
-        ref={idRef}
-        style={{
-          position: 'fixed',
-          left: 'clamp(20px, 4vw, 56px)',
-          bottom: 'clamp(20px, 5vh, 48px)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 4,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <nav aria-label="Primary" style={{ display: 'flex', gap: 8 }}>
-            {LINKS.map((l) => (
-              <Link key={l.href} href={l.href} className="surf-pill">
-                {l.label}
-              </Link>
-            ))}
-          </nav>
-          <button
-            type="button"
-            className="surf-pill surf-pill--icon"
-            data-sound-toggle=""
-            data-state={soundOn ? 'on' : 'off'}
-            aria-label={label}
-            aria-pressed={soundOn}
-            title={label}
-            onClick={toggleSound}
-          >
-            <SoundIcon muted={!soundOn} />
-          </button>
-        </div>
-      </div>
-    </main>
-  );
-}
-
-function SoundIcon({ muted }: { muted: boolean }) {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
+    <button
+      type="button"
+      className={className}
+      data-sound-toggle=""
+      aria-label={label}
+      aria-pressed={soundOn}
+      title={label}
+      onClick={toggleSound}
     >
-      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
-      {muted ? (
-        <path d="M16 9.5l5 5M21 9.5l-5 5" />
-      ) : (
-        <>
-          <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
-          <path d="M18.2 6.5a8 8 0 0 1 0 11" />
-        </>
-      )}
-    </svg>
+      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" style={{ display: 'block' }}>
+        <path d="M3 9h4.5L12.5 5v14l-5-4H3z" fill="currentColor" stroke="currentColor" strokeWidth="0.8" strokeLinejoin="round" />
+        {soundOn ? (
+          <path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.5a8 8 0 0 1 0 11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        ) : (
+          <path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        )}
+      </svg>
+    </button>
   );
 }
