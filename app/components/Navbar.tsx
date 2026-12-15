@@ -26,7 +26,7 @@ function Group({ items, className = "" }: { items: ReactNode[]; className?: stri
 
 export default function Navbar() {
   return (
-    <nav className="grid grid-cols-3 items-center text-[0.90625rem] uppercase tracking-[0.1em] text-white/65">
+    <nav className="grid grid-cols-3 items-center text-[0.90625rem] uppercase tracking-wide text-white/65">
       <Link href="/" className={`${text} justify-self-start`}>
         Juan Alvarez
       </Link>
