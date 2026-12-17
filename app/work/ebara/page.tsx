@@ -189,6 +189,15 @@ export default function Home() {
 </ol>
           <hr className="border-current/20 mb-3.5" />
 
+          <h2 className="max-w-[36ch] text-[21px] font-semibold tracking-tight leading-snug text-balance mb-3">Testing Logic, Validating Design</h2>
+<p className="text-lg mb-3">People buying expensive equipment are difficult to recruit for usability testing, so I turned to our employees. I screened them for product knowledge, then matched them to an audience: high scorers stood in for engineers, low scorers for new visitors.</p>
+<p className="text-lg mb-3"> Once cohorts were set, I ran usability testing in two phases:</p>
+
+  <p className="text-lg mb-3"><span className="font-semibold">Phase 1 - Logic: </span>In a moderated paper tree test, participants talked me through where they'd look for a specific product in the existing and proposed navigation. With fewer choices at each level, my proposal led to less backtracking and a more direct path to each product.</p>
+  <p className="text-lg mb-3"><span className="font-semibold">Phase 2 - Design: </span>To validate that the structure translated to UI, I tested a high-fidelity prototype with the new mega menu against the live site. Across 5 sessions, time on task fell by about half, from an average of 14 seconds to 7.</p>
+
+
+
 
           <figure className="mt-5">
   <ChoiceArchitecture />
